@@ -22,16 +22,54 @@ export function shuffle<T>(arr: T[]): T[] {
   return arr;
 }
 
+/** 休憩過不足は小数のため、同率判定にこの許容誤差を用いる */
+const REST_TIE_EPSILON = 1e-9;
+
+/** 固定ペアのアトミック単位スコアに加える微小なランダム揺らぎの上限 */
+const REST_SCORE_JITTER = 1e-3;
+
+/** 連続休憩を回避するためのペナルティ（過不足の差より十分大きい値） */
+const CONSECUTIVE_REST_PENALTY = 1000;
+
+/**
+ * 休憩優先度の昇順でプレイヤーを並べる
+ *
+ * 優先順位:
+ * 1. 休憩過不足が小さい（= 休憩が不足している）プレイヤー
+ * 2. 前ラウンドで休憩していないプレイヤー（連続休憩回避）
+ * 3. ランダム
+ *
+ * 事前に Fisher-Yates でシャッフルしてから安定ソートすることで、
+ * 同率者の中から一様ランダムに並ぶようにしている。
+ * （コンパレータ内で Math.random() - 0.5 を返す方式は一様分布にならない）
+ */
+function sortByRestPriority(
+  players: number[],
+  restDeficits: number[],
+  prevRestSet: Set<number>
+): number[] {
+  return shuffle([...players]).sort((a, b) => {
+    const diff = restDeficits[a - 1] - restDeficits[b - 1];
+    if (Math.abs(diff) > REST_TIE_EPSILON) return diff;
+    const aPrev = prevRestSet.has(a) ? 1 : 0;
+    const bPrev = prevRestSet.has(b) ? 1 : 0;
+    return aPrev - bPrev;
+  });
+}
+
 /**
  * 休憩者を1パターン決定する
  *
- * 休憩回数が最少のプレイヤーから優先的に必要人数を選択する。
- * 同じ休憩回数のプレイヤーが複数いる場合はランダムに選ぶ。
+ * 休憩過不足（実際の休憩回数 − 参加ラウンドから算出した期待休憩回数）が
+ * 最少のプレイヤーから優先的に必要人数を選択する。
+ * 絶対休憩回数ではなく過不足で比較するため、途中参戦したプレイヤーが
+ * 休憩回数0を理由に連続して休憩に選ばれることがない。
+ * 同率のプレイヤーが複数いる場合はランダムに選ぶ。
  * 固定ペアがある場合、ペアをアトミック単位として扱い分断を防止する。
  *
  * @param allPlayers - 全プレイヤー番号
  * @param restCount - 休憩させる人数
- * @param restCounts - 各プレイヤーの現在の休憩回数（0-based index）
+ * @param restDeficits - 各プレイヤーの現在の休憩過不足（0-based index、小数・負値を取りうる）
  * @param previousRestingPlayers - 前ラウンドの休憩者（連続休憩回避用、省略可）
  * @param fixedPairs - 固定ペアの配列（固定ペア分断防止用、省略可）
  * @param forcePlayers - 強制的に休憩させるプレイヤー番号の配列（ユーザー指定、省略可）
@@ -40,7 +78,7 @@ export function shuffle<T>(arr: T[]): T[] {
 export function selectRestingPlayers(
   allPlayers: number[],
   restCount: number,
-  restCounts: number[],
+  restDeficits: number[],
   previousRestingPlayers?: number[],
   fixedPairs?: FixedPair[],
   forcePlayers?: number[]
@@ -56,7 +94,7 @@ export function selectRestingPlayers(
       const forcedSet = new Set(validForced);
       const remaining = allPlayers.filter(p => !forcedSet.has(p));
       const others = selectRestingPlayers(
-        remaining, restCount - validForced.length, restCounts, previousRestingPlayers, fixedPairs
+        remaining, restCount - validForced.length, restDeficits, previousRestingPlayers, fixedPairs
       );
       return [...others, ...validForced].sort((a, b) => a - b);
     }
@@ -74,16 +112,9 @@ export function selectRestingPlayers(
     fp => allPlayers.includes(fp.player1) && allPlayers.includes(fp.player2)
   );
 
-  // 固定ペアなし: 既存ロジック
+  // 固定ペアなし: 過不足の昇順で選択
   if (activeFixedPairs.length === 0) {
-    const sorted = [...allPlayers].sort((a, b) => {
-      const diff = restCounts[a - 1] - restCounts[b - 1];
-      if (diff !== 0) return diff;
-      const aPrev = prevRestSet.has(a) ? 1 : 0;
-      const bPrev = prevRestSet.has(b) ? 1 : 0;
-      if (aPrev !== bPrev) return aPrev - bPrev;
-      return Math.random() - 0.5;
-    });
+    const sorted = sortByRestPriority(allPlayers, restDeficits, prevRestSet);
     return sorted.slice(0, restCount).sort((a, b) => a - b);
   }
 
@@ -100,20 +131,20 @@ export function selectRestingPlayers(
   const units: RestUnit[] = [];
 
   for (const fp of activeFixedPairs) {
-    const combinedRest = restCounts[fp.player1 - 1] + restCounts[fp.player2 - 1];
-    const prevPenalty = (prevRestSet.has(fp.player1) || prevRestSet.has(fp.player2)) ? 1000 : 0;
+    const combinedDeficit = restDeficits[fp.player1 - 1] + restDeficits[fp.player2 - 1];
+    const prevPenalty = (prevRestSet.has(fp.player1) || prevRestSet.has(fp.player2)) ? CONSECUTIVE_REST_PENALTY : 0;
     units.push({
       players: [fp.player1, fp.player2],
-      score: combinedRest + prevPenalty + Math.random() * 0.1,
+      score: combinedDeficit + prevPenalty + Math.random() * REST_SCORE_JITTER,
     });
   }
 
   for (const p of soloPlayers) {
-    const prevPenalty = prevRestSet.has(p) ? 1000 : 0;
+    const prevPenalty = prevRestSet.has(p) ? CONSECUTIVE_REST_PENALTY : 0;
     units.push({
       players: [p],
       // ソロは1人分なのでペアと比較可能にするため2倍
-      score: restCounts[p - 1] * 2 + prevPenalty + Math.random() * 0.1,
+      score: restDeficits[p - 1] * 2 + prevPenalty + Math.random() * REST_SCORE_JITTER,
     });
   }
 
@@ -131,14 +162,7 @@ export function selectRestingPlayers(
   // restCount を満たせない場合（例: 全員が固定ペア & 奇数restCount）
   // → 固定ペア制約を無視してフォールバック
   if (selected.length < restCount) {
-    const sorted = [...allPlayers].sort((a, b) => {
-      const diff = restCounts[a - 1] - restCounts[b - 1];
-      if (diff !== 0) return diff;
-      const aPrev = prevRestSet.has(a) ? 1 : 0;
-      const bPrev = prevRestSet.has(b) ? 1 : 0;
-      if (aPrev !== bPrev) return aPrev - bPrev;
-      return Math.random() - 0.5;
-    });
+    const sorted = sortByRestPriority(allPlayers, restDeficits, prevRestSet);
     return sorted.slice(0, restCount).sort((a, b) => a - b);
   }
 

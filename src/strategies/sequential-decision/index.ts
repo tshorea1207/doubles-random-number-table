@@ -13,9 +13,9 @@ import { createInitialArrangement } from "../../utils/permutation";
 import { arrangementToRoundWithRest } from "../../utils/normalization";
 import {
   initializeCountMatrix,
-  initializeRestCounts,
+  initializeRestDeficits,
   updateCountMatrices,
-  updateRestCounts,
+  updateRestDeficits,
   createCumulativeState,
   commitRoundToState,
   evaluateFromState,
@@ -61,22 +61,22 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     const allPlayers = createInitialArrangement(playersCount);
     const pairHistory = initializeCountMatrix(playersCount);
     const opponentHistory = initializeCountMatrix(playersCount);
-    const restCounts = initializeRestCounts(playersCount);
+    const restDeficits = initializeRestDeficits(playersCount);
     const rounds: Round[] = [];
 
     // ラウンド1: 固定配置
     const firstRound = this.createFirstRound(allPlayers, courtsCount);
     rounds.push(firstRound);
     updateCountMatrices(firstRound, pairHistory, opponentHistory);
-    updateRestCounts(firstRound, restCounts);
+    updateRestDeficits(firstRound, restDeficits);
 
     // ラウンド2以降: ランダム逐次決定
     for (let r = 2; r <= roundsCount; r++) {
       const previousRound = rounds[rounds.length - 1];
-      const round = this.generateRound(r, allPlayers, courtsCount, pairHistory, opponentHistory, restCounts, fixedPairs, previousRound);
+      const round = this.generateRound(r, allPlayers, courtsCount, pairHistory, opponentHistory, restDeficits, fixedPairs, previousRound);
       rounds.push(round);
       updateCountMatrices(round, pairHistory, opponentHistory);
-      updateRestCounts(round, restCounts);
+      updateRestDeficits(round, restDeficits);
     }
 
     const cumulativeState = createCumulativeState(playersCount);
@@ -101,7 +101,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     const allPlayers = createInitialArrangement(playersCount);
     const pairHistory = initializeCountMatrix(playersCount);
     const opponentHistory = initializeCountMatrix(playersCount);
-    const restCounts = initializeRestCounts(playersCount);
+    const restDeficits = initializeRestDeficits(playersCount);
     const rounds: Round[] = [];
 
     callbacks.onProgress({
@@ -116,7 +116,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     const firstRound = this.createFirstRound(allPlayers, courtsCount);
     rounds.push(firstRound);
     updateCountMatrices(firstRound, pairHistory, opponentHistory);
-    updateRestCounts(firstRound, restCounts);
+    updateRestDeficits(firstRound, restDeficits);
     callbacks.onRoundComplete?.([...rounds], 1);
     callbacks.onProgress({
       currentEvaluations: 1,
@@ -133,10 +133,10 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
       }
 
       const previousRound = rounds[rounds.length - 1];
-      const round = this.generateRound(r, allPlayers, courtsCount, pairHistory, opponentHistory, restCounts, fixedPairs, previousRound);
+      const round = this.generateRound(r, allPlayers, courtsCount, pairHistory, opponentHistory, restDeficits, fixedPairs, previousRound);
       rounds.push(round);
       updateCountMatrices(round, pairHistory, opponentHistory);
-      updateRestCounts(round, restCounts);
+      updateRestDeficits(round, restDeficits);
 
       callbacks.onRoundComplete?.([...rounds], r);
       callbacks.onProgress({
@@ -188,11 +188,13 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     // 完了済みラウンドから履歴を再構築
     const pairHistory = initializeCountMatrix(maxPlayerNumber);
     const opponentHistory = initializeCountMatrix(maxPlayerNumber);
-    const restCounts = initializeRestCounts(maxPlayerNumber);
+    const restDeficits = initializeRestDeficits(maxPlayerNumber);
 
+    // 休憩過不足は参加したラウンドのみから算出されるため、
+    // 途中参戦者は自分がいなかったラウンドの期待休憩回数を負わない
     for (const round of completedRounds) {
       updateCountMatrices(round, pairHistory, opponentHistory);
-      updateRestCounts(round, restCounts);
+      updateRestDeficits(round, restDeficits);
     }
 
     const totalRounds = completedRounds.length + remainingRoundsCount;
@@ -234,7 +236,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
             courtsCount,
             pairHistory,
             opponentHistory,
-            restCounts,
+            restDeficits,
             fixedPairs,
             syntheticPrevRound,
             forcedRestPlayers,
@@ -251,7 +253,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
           courtsCount,
           pairHistory,
           opponentHistory,
-          restCounts,
+          restDeficits,
           fixedPairs,
           previousRound,
           forcedRestPlayers,
@@ -259,7 +261,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
       }
       allRounds.push(round);
       updateCountMatrices(round, pairHistory, opponentHistory);
-      updateRestCounts(round, restCounts);
+      updateRestDeficits(round, restDeficits);
 
       callbacks.onRoundComplete?.([...allRounds], roundNumber);
       callbacks.onProgress({
@@ -314,7 +316,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     courtsCount: number,
     pairHistory: CountMatrix,
     opponentHistory: CountMatrix,
-    restCounts: number[],
+    restDeficits: number[],
     fixedPairs: FixedPair[],
     previousRound: Round,
     forcedRestPlayers?: number[],
@@ -323,7 +325,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     const restCount = allPlayers.length - playingCount;
     const previousOpponents = extractPreviousOpponents(previousRound);
 
-    const restingPlayers = selectRestingPlayers(allPlayers, restCount, restCounts, previousRound.restingPlayers, fixedPairs, forcedRestPlayers);
+    const restingPlayers = selectRestingPlayers(allPlayers, restCount, restDeficits, previousRound.restingPlayers, fixedPairs, forcedRestPlayers);
     const playingPlayers = allPlayers.filter((p) => !restingPlayers.includes(p));
     const sortedResting = restingPlayers.slice().sort((a, b) => a - b);
 

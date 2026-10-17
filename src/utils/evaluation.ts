@@ -1,4 +1,4 @@
-import type { Round, Evaluation, CountMatrix, RestCounts, CumulativeState } from '../types/schedule';
+import type { Round, Evaluation, CountMatrix, RestCounts, RestDeficits, CumulativeState } from '../types/schedule';
 import { calculateStandardDeviation, extractUpperTriangleValues } from './statistics';
 
 /**
@@ -106,6 +106,64 @@ export function initializeRestCounts(playersCount: number): RestCounts {
 export function updateRestCounts(round: Round, restCounts: RestCounts): void {
   for (const player of round.restingPlayers) {
     restCounts[player - 1]++;
+  }
+}
+
+/**
+ * 休憩過不足配列を全て0で初期化する
+ *
+ * @param playersCount - プレイヤー数（最大プレイヤー番号）
+ * @returns 0で埋められた長さNの配列
+ *
+ * 計算量: O(N)
+ */
+export function initializeRestDeficits(playersCount: number): RestDeficits {
+  return Array(playersCount).fill(0);
+}
+
+/**
+ * ラウンドに基づいて休憩過不足を更新する
+ *
+ * そのラウンドの参加者全員が負う期待休憩回数を
+ *   expectedRate = 休憩枠数 / そのラウンドの参加人数
+ * として算出し、休憩した人は +1 - expectedRate、
+ * 出場した人は -expectedRate を加算する。
+ *
+ * 参加者にのみ期待値を負担させるため、未参加のラウンドは一切影響しない。
+ * これにより途中参戦したプレイヤーは参戦時点で過不足0となり、
+ * 既存メンバーと対等に休憩対象として扱われる。
+ *
+ * 全員がフル参加する通常のケースでは、全プレイヤーが毎ラウンド同じ
+ * expectedRate を加算されるため restDeficits[p] = 休憩回数 - 定数 となり、
+ * 休憩回数の昇順と順序が完全に一致する（挙動は変わらない）。
+ *
+ * 重要: プレイヤー番号は1始まり、配列インデックスは0始まり
+ *
+ * @param round - 処理するラウンド
+ * @param restDeficits - 各プレイヤーの休憩過不足を追跡する配列（その場で変更）
+ *
+ * 計算量: O(参加人数)
+ */
+export function updateRestDeficits(round: Round, restDeficits: RestDeficits): void {
+  const playingPlayers: number[] = [];
+  for (const match of round.matches) {
+    playingPlayers.push(
+      match.pairA.player1,
+      match.pairA.player2,
+      match.pairB.player1,
+      match.pairB.player2
+    );
+  }
+
+  const participantsCount = playingPlayers.length + round.restingPlayers.length;
+  if (participantsCount === 0) return;
+
+  const expectedRate = round.restingPlayers.length / participantsCount;
+  for (const player of playingPlayers) {
+    restDeficits[player - 1] -= expectedRate;
+  }
+  for (const player of round.restingPlayers) {
+    restDeficits[player - 1] += 1 - expectedRate;
   }
 }
 
