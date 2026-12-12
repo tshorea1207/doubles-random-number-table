@@ -30,6 +30,7 @@ import ExpandLessIcon from "@mui/icons-material/ExpandLess";
 import VolumeUpIcon from "@mui/icons-material/VolumeUp";
 import StopIcon from "@mui/icons-material/Stop";
 import SwapHorizIcon from "@mui/icons-material/SwapHoriz";
+import ArrowForwardIcon from "@mui/icons-material/ArrowForward";
 import type { Schedule, Match, Round } from "../types/schedule";
 import { scheduleColors } from "../theme";
 import { useSpeech, buildSpeechText } from "../hooks/useSpeech";
@@ -286,6 +287,17 @@ export function ScheduleTable({
     });
     return { completedRounds: completed, nonCompletedRounds: nonCompleted };
   }, [schedule.rounds, completedMatches]);
+
+  // 現在のラウンドより後ろで、未消化の最初のラウンド
+  const nextRound = selectedRound
+    ? (nonCompletedRounds.find((r) => r.roundNumber > selectedRound.roundNumber) ?? null)
+    : null;
+
+  const handleNext = () => {
+    if (!nextRound) return;
+    stop();
+    handleRoundClick(nextRound);
+  };
 
   const totalColSpan = 1 + schedule.courts + (hasRestingPlayers ? 1 : 0);
 
@@ -842,6 +854,21 @@ export function ScheduleTable({
                 </Button>
               )}
               <Button onClick={handleDialogClose}>閉じる</Button>
+              <Button
+                variant="contained"
+                color="primary"
+                endIcon={<ArrowForwardIcon />}
+                onClick={handleNext}
+                disabled={!nextRound || !!editedRound}
+                sx={{
+                  fontSize: "1.75rem",
+                  px: 4,
+                  py: 1.5,
+                  "& .MuiButton-endIcon > *:nth-of-type(1)": { fontSize: "2.5rem" },
+                }}
+              >
+                NEXT
+              </Button>
             </DialogActions>
           </>
         )}
