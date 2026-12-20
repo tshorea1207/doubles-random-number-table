@@ -298,6 +298,10 @@ export function ScheduleTable({
   const handleNext = () => {
     if (!nextRound || isGenerating) return;
     stop();
+    // 未反映の入れ替えは破棄して次のラウンドへ進む
+    setEditedRound(null);
+    setChangedPlayers(new Set());
+    setSwapTarget(null);
     handleRoundClick(nextRound);
   };
 
@@ -861,7 +865,7 @@ export function ScheduleTable({
                 color="primary"
                 endIcon={isGenerating ? <CircularProgress size={32} color="inherit" /> : <ArrowForwardIcon />}
                 onClick={handleNext}
-                disabled={!nextRound || !!editedRound || isGenerating}
+                disabled={!nextRound || isGenerating}
                 sx={{
                   fontSize: "1.75rem",
                   px: 4,
