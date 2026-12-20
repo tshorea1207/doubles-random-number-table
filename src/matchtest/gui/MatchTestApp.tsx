@@ -3,7 +3,7 @@
  * CLI（npm run matchtest）が出力した report.json を可視化する。
  */
 
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ChangeEvent } from "react";
 import {
   Alert,
   Box,
@@ -76,7 +76,16 @@ function KpiTiles({ report, view }: { report: MatchTestReport; view: View }) {
   );
 }
 
-function EventTable({ report, counts }: { report: MatchTestReport; counts: Record<string, number> }) {
+function EventTable({
+  report,
+  counts,
+  d2Avoidable,
+}: {
+  report: MatchTestReport;
+  counts: Record<string, number>;
+  d2Avoidable: number | null;
+}) {
+  const d2aRange = report.aggregate.metrics.d2Avoidable;
   const w = report.config.dissatisfactionWeights;
   const contrib = EVENT_TYPES.map((t) => counts[t] * w[t]);
   const max = Math.max(...contrib, 1);
@@ -97,7 +106,8 @@ function EventTable({ report, counts }: { report: MatchTestReport; counts: Recor
           {EVENT_TYPES.map((t, i) => {
             const s = report.aggregate.eventCounts[t];
             return (
-              <TableRow key={t}>
+              <Fragment key={t}>
+              <TableRow>
                 <TableCell>{t}</TableCell>
                 <TableCell>
                   <Tooltip title={EVENT_DEFS[t].description}>
@@ -128,6 +138,25 @@ function EventTable({ report, counts }: { report: MatchTestReport; counts: Recor
                   </Stack>
                 </TableCell>
               </TableRow>
+              {t === "D2" && d2Avoidable !== null && (
+                <TableRow>
+                  <TableCell />
+                  <TableCell sx={{ color: "text.secondary", pl: 3 }}>
+                    <Tooltip title="D2 のうち、発生時点で出場中の未対戦者（パートナーを除く）が2人以上いたもの。本人だけを見れば避けられる余地がある">
+                      <span>うち D2a 避けられる余地あり</span>
+                    </Tooltip>
+                  </TableCell>
+                  <TableCell />
+                  <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums", color: "text.secondary" }}>
+                    {d2Avoidable.toFixed(1)}
+                  </TableCell>
+                  <TableCell align="right" sx={{ fontVariantNumeric: "tabular-nums", color: "text.secondary" }}>
+                    {d2aRange ? `${d2aRange.min}〜${d2aRange.max}` : ""}
+                  </TableCell>
+                  <TableCell />
+                </TableRow>
+              )}
+              </Fragment>
             );
           })}
         </TableBody>
@@ -152,6 +181,7 @@ function RunList({ report, view, onSelect }: { report: MatchTestReport; view: Vi
                 {t}
               </TableCell>
             ))}
+            <TableCell align="right">D2a</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -173,6 +203,7 @@ function RunList({ report, view, onSelect }: { report: MatchTestReport; view: Vi
                   {r.metrics.eventCounts[t]}
                 </TableCell>
               ))}
+              <TableCell align="right">{r.metrics.d2Breakdown?.avoidable ?? "-"}</TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -380,7 +411,7 @@ export default function MatchTestApp() {
                   <RoundColumnChart roundGroups={derived.roundGroups} />
                 </Section>
                 <Section title="不満イベント内訳" subtitle={view === "all" ? "件数は run 平均" : `run ${view} の件数`}>
-                  <EventTable report={report} counts={derived.eventCounts} />
+                  <EventTable report={report} counts={derived.eventCounts} d2Avoidable={derived.d2Avoidable} />
                 </Section>
               </Stack>
             </Box>

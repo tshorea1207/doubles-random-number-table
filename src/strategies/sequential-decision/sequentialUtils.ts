@@ -57,6 +57,105 @@ function sortByRestPriority(
   });
 }
 
+/** 境界グループから休憩者を選ぶ組み合わせを評価する上限数（超える場合はランダム抽出） */
+const MAX_REST_COMBINATIONS = 300;
+
+/** k 要素の組み合わせを列挙する（インデックス配列） */
+function forEachCombination(m: number, k: number, fn: (idx: number[]) => void): void {
+  const idx = Array.from({ length: k }, (_, i) => i);
+  while (true) {
+    fn(idx);
+    let i = k - 1;
+    while (i >= 0 && idx[i] === m - k + i) i--;
+    if (i < 0) return;
+    idx[i]++;
+    for (let j = i + 1; j < k; j++) idx[j] = idx[j - 1] + 1;
+  }
+}
+
+function binomial(m: number, k: number): number {
+  let r = 1;
+  for (let i = 1; i <= k; i++) r = (r * (m - k + i)) / i;
+  return Math.round(r);
+}
+
+/**
+ * 休憩優先度が同率の候補（境界グループ）の中から、対戦の偏りを考慮して休憩者を選ぶ
+ *
+ * 境界グループより優先度の高いプレイヤーはそのまま休憩に確定し、
+ * 残りの枠を境界グループから選ぶ。各候補を次の辞書式順序で評価する:
+ * 1. 出場者の中に未対戦の相手が1人もいない出場者の数（少ないほど良い）
+ * 2. 出場者同士の未対戦の組み合わせの数（多いほど良い）
+ * 3. ランダム
+ * 休憩過不足と連続休憩の優先順位は変えないため、休憩の公平性は従来どおり。
+ *
+ * @param sorted - sortByRestPriority で並べたプレイヤー
+ */
+function chooseRestFromTieGroup(
+  sorted: number[],
+  restCount: number,
+  restDeficits: number[],
+  prevRestSet: Set<number>,
+  opponentHistory: CountMatrix
+): number[] {
+  const sameKey = (a: number, b: number) =>
+    Math.abs(restDeficits[a - 1] - restDeficits[b - 1]) <= REST_TIE_EPSILON &&
+    prevRestSet.has(a) === prevRestSet.has(b);
+
+  const boundary = sorted[restCount - 1];
+  let start = restCount - 1;
+  while (start > 0 && sameKey(sorted[start - 1], boundary)) start--;
+  let end = restCount; // exclusive
+  while (end < sorted.length && sameKey(sorted[end], boundary)) end++;
+
+  const fixed = sorted.slice(0, start);
+  const group = sorted.slice(start, end);
+  const k = restCount - start;
+  if (k === group.length) {
+    return sorted.slice(0, restCount).sort((a, b) => a - b);
+  }
+
+  const evaluate = (resting: Set<number>): [number, number] => {
+    const playing = sorted.filter(p => !resting.has(p));
+    let zero = 0;
+    let unmetPairs = 0;
+    for (const p of playing) {
+      let unmet = 0;
+      for (const q of playing) {
+        if (q !== p && opponentHistory[p - 1][q - 1] === 0) unmet++;
+      }
+      if (unmet === 0) zero++;
+      unmetPairs += unmet;
+    }
+    return [zero, unmetPairs / 2];
+  };
+
+  let bestZero = Infinity;
+  let bestPairs = -Infinity;
+  let bests: number[][] = [];
+  const consider = (chosen: number[]) => {
+    const [zero, pairs] = evaluate(new Set([...fixed, ...chosen]));
+    if (zero < bestZero || (zero === bestZero && pairs > bestPairs)) {
+      bestZero = zero;
+      bestPairs = pairs;
+      bests = [chosen];
+    } else if (zero === bestZero && pairs === bestPairs) {
+      bests.push(chosen);
+    }
+  };
+
+  if (binomial(group.length, k) <= MAX_REST_COMBINATIONS) {
+    forEachCombination(group.length, k, idx => consider(idx.map(i => group[i])));
+  } else {
+    for (let t = 0; t < MAX_REST_COMBINATIONS; t++) {
+      consider(shuffle([...group]).slice(0, k));
+    }
+  }
+
+  const chosen = bests[Math.floor(Math.random() * bests.length)];
+  return [...fixed, ...chosen].sort((a, b) => a - b);
+}
+
 /**
  * 休憩者を1パターン決定する
  *
@@ -73,6 +172,8 @@ function sortByRestPriority(
  * @param previousRestingPlayers - 前ラウンドの休憩者（連続休憩回避用、省略可）
  * @param fixedPairs - 固定ペアの配列（固定ペア分断防止用、省略可）
  * @param forcePlayers - 強制的に休憩させるプレイヤー番号の配列（ユーザー指定、省略可）
+ * @param opponentHistory - 対戦履歴行列（省略可）。指定すると、休憩優先度が同率の候補の中から
+ *   出場者同士の未対戦の組み合わせが多く残る休憩者を選ぶ（固定ペアがない場合のみ）
  * @returns 休憩者のプレイヤー番号配列（昇順）
  */
 export function selectRestingPlayers(
@@ -81,7 +182,8 @@ export function selectRestingPlayers(
   restDeficits: number[],
   previousRestingPlayers?: number[],
   fixedPairs?: FixedPair[],
-  forcePlayers?: number[]
+  forcePlayers?: number[],
+  opponentHistory?: CountMatrix
 ): number[] {
   if (restCount === 0) return [];
 
@@ -94,7 +196,8 @@ export function selectRestingPlayers(
       const forcedSet = new Set(validForced);
       const remaining = allPlayers.filter(p => !forcedSet.has(p));
       const others = selectRestingPlayers(
-        remaining, restCount - validForced.length, restDeficits, previousRestingPlayers, fixedPairs
+        remaining, restCount - validForced.length, restDeficits, previousRestingPlayers, fixedPairs,
+        undefined, opponentHistory
       );
       return [...others, ...validForced].sort((a, b) => a - b);
     }
@@ -115,6 +218,9 @@ export function selectRestingPlayers(
   // 固定ペアなし: 過不足の昇順で選択
   if (activeFixedPairs.length === 0) {
     const sorted = sortByRestPriority(allPlayers, restDeficits, prevRestSet);
+    if (opponentHistory) {
+      return chooseRestFromTieGroup(sorted, restCount, restDeficits, prevRestSet, opponentHistory);
+    }
     return sorted.slice(0, restCount).sort((a, b) => a - b);
   }
 

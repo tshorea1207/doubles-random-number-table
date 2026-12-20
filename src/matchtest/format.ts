@@ -102,19 +102,20 @@ export function formatSummary(report: MatchTestReport, dir?: string): string {
 
   out.push("[run 一覧]");
   out.push(
-    `  ${padStart("run", 4)}${padStart("avg", 8)}${padStart("max", 6)}${padStart("gini", 7)}${padStart("total", 8)}  ${EVENT_TYPES.map((t) => padStart(t, 4)).join("")}`,
+    `  ${padStart("run", 4)}${padStart("avg", 8)}${padStart("max", 6)}${padStart("gini", 7)}${padStart("total", 8)}  ${EVENT_TYPES.map((t) => padStart(t, 4)).join("")}${padStart("D2a", 5)}`,
   );
   for (const r of runs) {
     const m = r.metrics;
     const mark = r.index === aggregate.worstRun ? " <worst" : r.index === aggregate.bestRun ? " <best" : "";
     out.push(
-      `  ${padStart(String(r.index), 4)}${padStart(m.avgScore.toFixed(2), 8)}${padStart(String(m.maxScore), 6)}${padStart(m.gini.toFixed(3), 7)}${padStart(m.evaluation.totalScore.toFixed(2), 8)}  ${EVENT_TYPES.map((t) => padStart(String(m.eventCounts[t]), 4)).join("")}${mark}`,
+      `  ${padStart(String(r.index), 4)}${padStart(m.avgScore.toFixed(2), 8)}${padStart(String(m.maxScore), 6)}${padStart(m.gini.toFixed(3), 7)}${padStart(m.evaluation.totalScore.toFixed(2), 8)}  ${EVENT_TYPES.map((t) => padStart(String(m.eventCounts[t]), 4)).join("")}${padStart(String(m.d2Breakdown?.avoidable ?? "-"), 5)}${mark}`,
     );
   }
   out.push("");
 
   out.push("[指標の定義]");
   for (const t of EVENT_TYPES) out.push(`  ${t} ${EVENT_DEFS[t].name}: ${EVENT_DEFS[t].description}`);
+  out.push("  D2a: D2 のうち、発生時点で出場中の未対戦者（パートナーを除く）が2人以上いたもの（補助指標）");
   out.push("");
 
   return out.join("\n");

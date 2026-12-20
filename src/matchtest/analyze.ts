@@ -14,6 +14,7 @@ import {
 import {
   EVENT_TYPES,
   emptyEventCounts,
+  type D2Breakdown,
   type DissatisfactionEvent,
   type DissatisfactionWeights,
   type EventCounts,
@@ -124,6 +125,7 @@ export function analyzeSchedule(schedule: Schedule, weights: DissatisfactionWeig
   const hasUnmet = (matrix: number[][], p: number): boolean =>
     active.some((q) => q !== p && matrix[p - 1][q - 1] === 0);
 
+  const d2Breakdown: D2Breakdown = { unavoidable: 0, oneLeft: 0, avoidable: 0 };
   let prev: Round | null = null;
 
   for (const round of schedule.rounds) {
@@ -141,14 +143,28 @@ export function analyzeSchedule(schedule: Schedule, weights: DissatisfactionWeig
     }
 
     // ── D2: 重複対戦 ─────────────────────────────
+    const playingNow = round.matches.flatMap(matchPlayers);
+    const partnersNow = partnerMap(round);
+    const emitD2 = (p: number, other: number) => {
+      emit(r, p, "D2", [other]);
+      // 内訳: 出場中（本人とパートナーを除く）の未対戦者の数
+      const partner = partnersNow.get(p);
+      let unmetPlaying = 0;
+      for (const q of playingNow) {
+        if (q !== p && q !== partner && oppoCounts[p - 1][q - 1] === 0) unmetPlaying++;
+      }
+      if (unmetPlaying === 0) d2Breakdown.unavoidable++;
+      else if (unmetPlaying === 1) d2Breakdown.oneLeft++;
+      else d2Breakdown.avoidable++;
+    };
     for (const m of round.matches) {
       const as = [m.pairA.player1, m.pairA.player2];
       const bs = [m.pairB.player1, m.pairB.player2];
       for (const a of as) {
         for (const b of bs) {
           if (oppoCounts[a - 1][b - 1] > 0) {
-            if (hasUnmet(oppoCounts, a)) emit(r, a, "D2", [b]);
-            if (hasUnmet(oppoCounts, b)) emit(r, b, "D2", [a]);
+            if (hasUnmet(oppoCounts, a)) emitD2(a, b);
+            if (hasUnmet(oppoCounts, b)) emitD2(b, a);
           }
         }
       }
@@ -274,6 +290,7 @@ export function analyzeSchedule(schedule: Schedule, weights: DissatisfactionWeig
     worstPlayer: players[scores.indexOf(maxScore)].player,
     totalDissatisfaction,
     eventCounts,
+    d2Breakdown,
   };
 
   return { events, players, metrics };

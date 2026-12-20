@@ -118,6 +118,20 @@ export interface RunMetrics {
   worstPlayer: number;
   totalDissatisfaction: number;
   eventCounts: EventCounts;
+  /**
+   * D2 の内訳（発生時点で、本人から見た「出場中の未対戦者」の数で分類。パートナーは除く）
+   * - unavoidable: 0人（未対戦者が全員休憩中、または自分のパートナーだけ）
+   * - oneLeft: 1人（対戦相手は2人なので、少なくとも片方は既対戦になる）
+   * - avoidable: 2人以上（D2a。本人だけを見れば避けられる余地がある）
+   * 古い report.json には存在しない。
+   */
+  d2Breakdown?: D2Breakdown;
+}
+
+export interface D2Breakdown {
+  unavoidable: number;
+  oneLeft: number;
+  avoidable: number;
 }
 
 export interface RunResult {

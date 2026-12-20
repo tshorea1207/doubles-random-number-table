@@ -36,6 +36,9 @@ export const METRIC_DEFS: MetricDef[] = [
   { key: "maxOppoCount", label: "同一対戦最大回数", get: (m) => m.maxOppoCount, kind: "int", lowerIsBetter: true },
   { key: "restRange", label: "休憩回数の差(max-min)", get: (m) => m.restRange, kind: "int", lowerIsBetter: true },
   { key: "gamesRange", label: "試合数の差(max-min)", get: (m) => m.gamesRange, kind: "int", lowerIsBetter: true },
+  { key: "d2Avoidable", label: "D2a 避けられる余地あり", get: (m) => m.d2Breakdown?.avoidable ?? 0, kind: "int", lowerIsBetter: true },
+  { key: "d2OneLeft", label: "D2 未対戦の出場者1人", get: (m) => m.d2Breakdown?.oneLeft ?? 0, kind: "int", lowerIsBetter: true },
+  { key: "d2Unavoidable", label: "D2 避けられない", get: (m) => m.d2Breakdown?.unavoidable ?? 0, kind: "int", lowerIsBetter: true },
   { key: "elapsedMs", label: "生成時間", get: (_m, r) => r.elapsedMs, kind: "ms", lowerIsBetter: true },
 ];
 

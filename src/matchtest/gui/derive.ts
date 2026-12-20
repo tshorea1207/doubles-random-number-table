@@ -57,6 +57,7 @@ export interface Derived {
   heatMax: number;
   eventsByCell: Map<string, DissatisfactionEvent[]>; // `${round}-${player}`（単一 run のみ）
   eventCounts: Record<EventType, number>; // run 平均
+  d2Avoidable: number | null; // D2a 件数の run 平均（古い report.json では null）
 }
 
 export function derive(report: MatchTestReport, view: View): Derived {
@@ -112,6 +113,9 @@ export function derive(report: MatchTestReport, view: View): Derived {
     heatMax: Math.max(0, ...heat.flat()),
     eventsByCell,
     eventCounts,
+    d2Avoidable: runs.every((r) => r.metrics.d2Breakdown)
+      ? runs.reduce((s, r) => s + r.metrics.d2Breakdown!.avoidable, 0) / k
+      : null,
   };
 }
 

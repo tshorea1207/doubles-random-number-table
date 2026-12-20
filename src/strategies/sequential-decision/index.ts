@@ -328,7 +328,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     const restCount = allPlayers.length - playingCount;
     const previousOpponents = extractPreviousOpponents(previousRound);
 
-    const restingPlayers = selectRestingPlayers(allPlayers, restCount, restDeficits, previousRound.restingPlayers, fixedPairs, forcedRestPlayers);
+    const restingPlayers = selectRestingPlayers(allPlayers, restCount, restDeficits, previousRound.restingPlayers, fixedPairs, forcedRestPlayers, opponentHistory);
     const playingPlayers = allPlayers.filter((p) => !restingPlayers.includes(p));
     const sortedResting = restingPlayers.slice().sort((a, b) => a - b);
 
