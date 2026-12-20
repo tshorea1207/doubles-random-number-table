@@ -516,6 +516,7 @@ function consecutiveOpponentPenalty(
  * @param pairHistory - ペア履歴行列
  * @param opponentHistory - 対戦履歴行列
  * @param previousOpponents - 前ラウンドの対戦相手マップ（連続対戦回避用）
+ * @param ctx - 不要な重複対戦の判定用コンテキスト（省略時はペナルティなし）
  * @returns [p1, p2, p3, p4]（常に成功）
  */
 export function assignCourtWithScoring(
@@ -523,6 +524,7 @@ export function assignCourtWithScoring(
   pairHistory: CountMatrix,
   opponentHistory: CountMatrix,
   previousOpponents?: Map<number, Set<number>>,
+  ctx?: RoundCostContext,
 ): [number, number, number, number] {
   const p1 = randomPick(available);
   removeFromAvailable(available, p1);
@@ -533,12 +535,14 @@ export function assignCourtWithScoring(
   const p3 = pickMinScore(available, p =>
     opponentHistory[p1 - 1][p - 1] + opponentHistory[p2 - 1][p - 1]
     + consecutiveOpponentPenalty(p, [p1, p2], previousOpponents)
+    + unnecessaryOpponentPenalty(p, [p1, p2], ctx)
   );
   removeFromAvailable(available, p3);
 
   const p4 = pickMinScore(available, p =>
     opponentHistory[p1 - 1][p - 1] + opponentHistory[p2 - 1][p - 1] + pairHistory[p3 - 1][p - 1]
     + consecutiveOpponentPenalty(p, [p1, p2], previousOpponents)
+    + unnecessaryOpponentPenalty(p, [p1, p2], ctx)
   );
   removeFromAvailable(available, p4);
 
@@ -554,6 +558,7 @@ export function assignCourtWithScoringFixedPairs(
   opponentHistory: CountMatrix,
   fixedPairs: FixedPair[],
   previousOpponents?: Map<number, Set<number>>,
+  ctx?: RoundCostContext,
 ): [number, number, number, number] {
   const availableSet = new Set(available);
   const applicableFixed = fixedPairs.filter(
@@ -578,6 +583,8 @@ export function assignCourtWithScoringFixedPairs(
         + opponentHistory[p2 - 1][fp.player1 - 1] + opponentHistory[p2 - 1][fp.player2 - 1]
         + consecutiveOpponentPenalty(fp.player1, [p1, p2], previousOpponents)
         + consecutiveOpponentPenalty(fp.player2, [p1, p2], previousOpponents)
+        + unnecessaryOpponentPenalty(fp.player1, [p1, p2], ctx)
+        + unnecessaryOpponentPenalty(fp.player2, [p1, p2], ctx)
       );
       const p3 = fp2.player1;
       const p4 = fp2.player2;
@@ -590,19 +597,21 @@ export function assignCourtWithScoringFixedPairs(
     const p3 = pickMinScore(available, p =>
       opponentHistory[p1 - 1][p - 1] + opponentHistory[p2 - 1][p - 1]
       + consecutiveOpponentPenalty(p, [p1, p2], previousOpponents)
+      + unnecessaryOpponentPenalty(p, [p1, p2], ctx)
     );
     removeFromAvailable(available, p3);
 
     const p4 = pickMinScore(available, p =>
       opponentHistory[p1 - 1][p - 1] + opponentHistory[p2 - 1][p - 1] + pairHistory[p3 - 1][p - 1]
       + consecutiveOpponentPenalty(p, [p1, p2], previousOpponents)
+      + unnecessaryOpponentPenalty(p, [p1, p2], ctx)
     );
     removeFromAvailable(available, p4);
 
     return [p1, p2, p3, p4];
   }
 
-  return assignCourtWithScoring(available, pairHistory, opponentHistory, previousOpponents);
+  return assignCourtWithScoring(available, pairHistory, opponentHistory, previousOpponents, ctx);
 }
 
 /**
@@ -635,33 +644,165 @@ export function buildNormalizedMatches(
   return matches;
 }
 
-// === Phase 3: 不要なペア重複修正 ===
+// === Phase 3: 不要なペア重複・対戦重複の修正 ===
+
+/**
+ * 不要な重複ペア1件（不満を感じる本人ごと）のコスト。
+ * マッチングテストの不満イベント D1（重複ペア）の既定重みに合わせる。
+ */
+const PAIR_VIOLATION_WEIGHT = 3;
+
+/**
+ * 不要な重複対戦1件（不満を感じる本人ごと）のコスト。
+ * マッチングテストの不満イベント D2（重複対戦）の既定重みに合わせる。
+ */
+const OPPO_VIOLATION_WEIGHT = 1;
+
+/** コスト値の辞書式エンコード用スケール（違反コスト ≫ ペア履歴合計 ≫ 対戦履歴合計） */
+const COST_VIOLATION_SCALE = 1_000_000;
+const COST_PAIR_SUM_SCALE = 1_000;
+
+/** Phase 2 のスコアリングで、不要な重複対戦1件に加えるペナルティ */
+const UNNECESSARY_OPPONENT_PENALTY = 10;
+
+/** Phase 3 のコート間入れ替えを繰り返す上限回数 */
+const MAX_PHASE3_SWAP_ITERATIONS = 10;
+
+/**
+ * ラウンド内の割り当て候補を評価するための前計算済みコンテキスト
+ *
+ * 「未ペア / 未対戦の相手が残っているか」は候補によらずラウンド内で一定のため、
+ * 一度だけ計算して大量の候補評価で使い回す。
+ */
+export interface RoundCostContext {
+  pairHistory: CountMatrix;
+  opponentHistory: CountMatrix;
+  /** index = player - 1。今ラウンドの出場者内に、まだペアを組んでいない相手が残っているか */
+  hasUnpaired: boolean[];
+  /** index = player - 1。今ラウンドの出場者内に、まだ対戦していない相手が残っているか */
+  hasUnmetOpponent: boolean[];
+}
+
+/**
+ * RoundCostContext を構築する
+ *
+ * @param pairHistory - ペア履歴行列
+ * @param opponentHistory - 対戦履歴行列
+ * @param playingPlayers - 今ラウンドでプレイするプレイヤー（休憩者を除く）
+ */
+export function createRoundCostContext(
+  pairHistory: CountMatrix,
+  opponentHistory: CountMatrix,
+  playingPlayers: number[],
+): RoundCostContext {
+  const size = pairHistory.length;
+  const hasUnpaired = new Array<boolean>(size).fill(false);
+  const hasUnmetOpponent = new Array<boolean>(size).fill(false);
+  for (const p of playingPlayers) {
+    for (const r of playingPlayers) {
+      if (r === p) continue;
+      if (pairHistory[p - 1][r - 1] === 0) hasUnpaired[p - 1] = true;
+      if (opponentHistory[p - 1][r - 1] === 0) hasUnmetOpponent[p - 1] = true;
+    }
+  }
+  return { pairHistory, opponentHistory, hasUnpaired, hasUnmetOpponent };
+}
+
+/**
+ * 1コートの不要な重複の重み付き件数を返す
+ *
+ * - 不要な重複ペア: 既にペアを組んだ相手と再ペア、かつ本人に未ペア相手が残る（本人ごとに1件）
+ * - 不要な重複対戦: 既に対戦した相手と再対戦、かつ本人に未対戦相手が残る（本人・相手1人ごとに1件）
+ *
+ * 判定はマッチングテストの D1 / D2 と同じ考え方（ただし未ペア・未対戦の母集団は今ラウンドの出場者）。
+ */
+export function courtViolations(court: [number, number, number, number], ctx: RoundCostContext): number {
+  const [p1, p2, p3, p4] = court;
+  const { pairHistory: ph, opponentHistory: oh, hasUnpaired, hasUnmetOpponent } = ctx;
+  let v = 0;
+
+  if (ph[p1 - 1][p2 - 1] > 0) {
+    if (hasUnpaired[p1 - 1]) v += PAIR_VIOLATION_WEIGHT;
+    if (hasUnpaired[p2 - 1]) v += PAIR_VIOLATION_WEIGHT;
+  }
+  if (ph[p3 - 1][p4 - 1] > 0) {
+    if (hasUnpaired[p3 - 1]) v += PAIR_VIOLATION_WEIGHT;
+    if (hasUnpaired[p4 - 1]) v += PAIR_VIOLATION_WEIGHT;
+  }
+
+  if (oh[p1 - 1][p3 - 1] > 0) {
+    if (hasUnmetOpponent[p1 - 1]) v += OPPO_VIOLATION_WEIGHT;
+    if (hasUnmetOpponent[p3 - 1]) v += OPPO_VIOLATION_WEIGHT;
+  }
+  if (oh[p1 - 1][p4 - 1] > 0) {
+    if (hasUnmetOpponent[p1 - 1]) v += OPPO_VIOLATION_WEIGHT;
+    if (hasUnmetOpponent[p4 - 1]) v += OPPO_VIOLATION_WEIGHT;
+  }
+  if (oh[p2 - 1][p3 - 1] > 0) {
+    if (hasUnmetOpponent[p2 - 1]) v += OPPO_VIOLATION_WEIGHT;
+    if (hasUnmetOpponent[p3 - 1]) v += OPPO_VIOLATION_WEIGHT;
+  }
+  if (oh[p2 - 1][p4 - 1] > 0) {
+    if (hasUnmetOpponent[p2 - 1]) v += OPPO_VIOLATION_WEIGHT;
+    if (hasUnmetOpponent[p4 - 1]) v += OPPO_VIOLATION_WEIGHT;
+  }
+
+  return v;
+}
+
+/**
+ * ラウンド全体の不要な重複の重み付き件数を返す
+ */
+export function roundViolations(
+  courtAssignments: [number, number, number, number][],
+  ctx: RoundCostContext,
+): number {
+  let v = 0;
+  for (const court of courtAssignments) v += courtViolations(court, ctx);
+  return v;
+}
+
+/**
+ * 1コートのコスト（小さいほど良い）
+ *
+ * 辞書式順序: 不要な重複の重み付き件数 → ペア履歴合計 → 対戦履歴合計
+ * コート単位の加算で表せるため、入れ替え探索では変更したコート分だけ再計算すればよい。
+ */
+function courtCost(court: [number, number, number, number], ctx: RoundCostContext): number {
+  const [p1, p2, p3, p4] = court;
+  const { pairHistory: ph, opponentHistory: oh } = ctx;
+  const pairSum = ph[p1 - 1][p2 - 1] + ph[p3 - 1][p4 - 1];
+  const oppoSum = oh[p1 - 1][p3 - 1] + oh[p1 - 1][p4 - 1] + oh[p2 - 1][p3 - 1] + oh[p2 - 1][p4 - 1];
+  return courtViolations(court, ctx) * COST_VIOLATION_SCALE + pairSum * COST_PAIR_SUM_SCALE + oppoSum;
+}
+
+/**
+ * Phase 2 のスコアリング用: 候補 p が opponents と対戦する場合の不要な重複対戦ペナルティ
+ */
+function unnecessaryOpponentPenalty(p: number, opponents: number[], ctx?: RoundCostContext): number {
+  if (!ctx) return 0;
+  let n = 0;
+  for (const o of opponents) {
+    if (ctx.opponentHistory[p - 1][o - 1] > 0) {
+      if (ctx.hasUnmetOpponent[p - 1]) n++;
+      if (ctx.hasUnmetOpponent[o - 1]) n++;
+    }
+  }
+  return n * UNNECESSARY_OPPONENT_PENALTY;
+}
 
 /**
  * Phase3対象コートのインデックスを返す
  *
- * 以下の条件を満たすコートを「Phase3対象」とする:
- * - コート内に既ペア済ペアが存在する (pairHistory > 0)
- * - かつ当該プレイヤーにはまだペアを組んでいない相手が playingPlayers 内に存在する
+ * 不要な重複ペア または 不要な重複対戦 を含むコートを「Phase3対象」とする。
  */
 function findPhase3TargetCourts(
   courtAssignments: [number, number, number, number][],
-  pairHistory: CountMatrix,
-  playingPlayers: number[],
+  ctx: RoundCostContext,
 ): number[] {
   const targets: number[] = [];
   for (let k = 0; k < courtAssignments.length; k++) {
-    const [p1, p2, p3, p4] = courtAssignments[k];
-    let isTarget = false;
-    for (const [p, q] of [[p1, p2], [p3, p4]] as [number, number][]) {
-      if (pairHistory[p - 1][q - 1] > 0) {
-        const hasUnpairedPartner = playingPlayers.some(
-          r => r !== p && r !== q && pairHistory[p - 1][r - 1] === 0
-        );
-        if (hasUnpairedPartner) { isTarget = true; break; }
-      }
-    }
-    if (isTarget) targets.push(k);
+    if (courtViolations(courtAssignments[k], ctx) > 0) targets.push(k);
   }
   return targets;
 }
@@ -720,234 +861,163 @@ function generateSplits4From12(players12: number[]): [number[], number[], number
 }
 
 /**
- * 4人の全ペアリングパターン（3通り）を返す
+ * 4人の全ペアリングパターン（3通り）から、コスト最小のものを返す
+ *
+ * コストはコート単位で独立なので、複数コートの最適ペアリングは
+ * コートごとの最適を組み合わせるだけで求まる（3^C の全列挙は不要）。
  */
-function generatePairings4(players: number[]): [number, number, number, number][] {
+function bestPairing(
+  players: number[],
+  ctx: RoundCostContext,
+): { court: [number, number, number, number]; cost: number } {
   const [p1, p2, p3, p4] = players;
-  return [
+  const variants: [number, number, number, number][] = [
     [p1, p2, p3, p4],
     [p1, p3, p2, p4],
     [p1, p4, p2, p3],
   ];
-}
-
-/**
- * 不要なペア重複の数を数える
- *
- * ペア (p, q) が以下の条件を満たす場合「不要な重複ペア」とみなす:
- * - pairHistory[p-1][q-1] > 0（既にペアになったことがある）
- * - かつ playingPlayers にまだ p とペアを組んでいないプレイヤー r が存在する
- *
- * @param courtAssignments - 各コートの [p1, p2, p3, p4] 配列
- * @param pairHistory - ペア履歴行列
- * @param playingPlayers - 今ラウンドでプレイするプレイヤー（休憩者を除く）
- * @returns 不要な重複ペアの総数
- */
-export function countUnnecessaryRepeatPairs(
-  courtAssignments: [number, number, number, number][],
-  pairHistory: CountMatrix,
-  playingPlayers: number[],
-): number {
-  let violations = 0;
-  for (const [p1, p2, p3, p4] of courtAssignments) {
-    for (const [p, q] of [[p1, p2], [p3, p4]] as [number, number][]) {
-      if (pairHistory[p - 1][q - 1] > 0) {
-        const hasUnpairedPartner = playingPlayers.some(
-          r => r !== p && r !== q && pairHistory[p - 1][r - 1] === 0
-        );
-        if (hasUnpairedPartner) violations++;
-      }
+  let best = variants[0];
+  let bestCost = courtCost(best, ctx);
+  for (let i = 1; i < variants.length; i++) {
+    const cost = courtCost(variants[i], ctx);
+    if (cost < bestCost) {
+      best = variants[i];
+      bestCost = cost;
     }
   }
-  return violations;
+  return { court: best, cost: bestCost };
 }
 
 /**
- * Phase 3: コート内ペアリングを再配置して不要な重複ペアを削減する
+ * Phase 3: コート内ペアリングを再配置して不要な重複（ペア・対戦）を削減する
  *
  * 各コートの4人はそのまま維持し、ペアリングのみ変更する。
- * 3^C の全組み合わせを列挙し、最も違反の少ない組み合わせを返す。
- * タイブレークはペア履歴カウントの合計（小さい方が優先）。
  * 改善なしの場合は null を返す。
  *
  * @param courtAssignments - 各コートの [p1, p2, p3, p4] 配列
- * @param pairHistory - ペア履歴行列
- * @param playingPlayers - 今ラウンドでプレイするプレイヤー（休憩者を除く）
+ * @param ctx - createRoundCostContext で構築した評価コンテキスト
  * @returns 改善された割り当て配列、または null（改善なし）
  */
 export function tryPhase3Fix(
   courtAssignments: [number, number, number, number][],
-  pairHistory: CountMatrix,
-  playingPlayers: number[],
+  ctx: RoundCostContext,
 ): [number, number, number, number][] | null {
-  const C = courtAssignments.length;
-  if (C === 0) return null;
-
-  // 各コートについて3つのペアリング候補を構築
-  // variants[k][0] = 元の割り当て, [1] = p2↔p3 入れ替え, [2] = p2↔p4 入れ替え
-  const variants: [number, number, number, number][][] = courtAssignments.map(([p1, p2, p3, p4]) => [
-    [p1, p2, p3, p4],
-    [p1, p3, p2, p4],
-    [p1, p4, p2, p3],
-  ]);
-
-  const originalViolations = countUnnecessaryRepeatPairs(courtAssignments, pairHistory, playingPlayers);
-  let bestViolations = originalViolations;
-  let bestTiebreak = Infinity;
-  let bestIndices: number[] | null = null;
-
-  // 3^C 組み合わせをオドメーター方式で列挙
-  const indices = new Array<number>(C).fill(0);
-  outer: while (true) {
-    const candidate: [number, number, number, number][] = indices.map((idx, k) => variants[k][idx]);
-    const violations = countUnnecessaryRepeatPairs(candidate, pairHistory, playingPlayers);
-    let tiebreak = 0;
-    for (const [p1, p2, p3, p4] of candidate) {
-      tiebreak += pairHistory[p1 - 1][p2 - 1] + pairHistory[p3 - 1][p4 - 1];
+  if (courtAssignments.length === 0) return null;
+  let improved = false;
+  const result = courtAssignments.map((court) => {
+    const { court: best, cost } = bestPairing(court, ctx);
+    if (cost < courtCost(court, ctx)) {
+      improved = true;
+      return best;
     }
-    if (violations < bestViolations || (violations === bestViolations && tiebreak < bestTiebreak)) {
-      bestViolations = violations;
-      bestTiebreak = tiebreak;
-      bestIndices = [...indices];
-    }
-
-    // インクリメント（オドメーター）
-    let pos = C - 1;
-    while (pos >= 0) {
-      indices[pos]++;
-      if (indices[pos] < 3) break;
-      indices[pos] = 0;
-      pos--;
-    }
-    if (pos < 0) break outer;
-  }
-
-  // 改善がなければ null を返す
-  if (bestViolations >= originalViolations || bestIndices === null) return null;
-  return bestIndices.map((idx, k) => variants[k][idx]);
+    return court;
+  });
+  return improved ? result : null;
 }
 
 /**
- * Phase 3 拡張版: コート内修正で改善できない場合、別の Phase3 対象コートと
- * プレイヤーを入れ替えてペア重複削減を試みる
+ * Phase 3 拡張版: コート内修正に加え、Phase3 対象コート同士でプレイヤーを入れ替えて
+ * 不要な重複（ペア・対戦）を削減する
  *
  * 手順:
- * 1. コート内のみの Phase3 修正（tryPhase3Fix）を試みる → 改善あれば返す
- * 2. 改善なし → Phase3 対象コートの全ペアに対して C(7,3) × 9 = 315 通りを探索
- *
- * Phase3対象コートの条件: 未ペアプレイヤーが存在するにもかかわらず、
- * コート内に既ペア済ペアが含まれているコート。
+ * 1. コート内のペアリング修正（tryPhase3Fix）を適用
+ * 2. Phase3 対象コートの全ペアについて C(7,3) = 35 通りの4+4分割 × 最適ペアリングを探索し、
+ *    最も改善する入れ替えを適用。改善がなくなるまで繰り返す
  *
  * @param courtAssignments - 各コートの [p1, p2, p3, p4] 配列
- * @param pairHistory - ペア履歴行列
- * @param playingPlayers - 今ラウンドでプレイするプレイヤー
+ * @param ctx - createRoundCostContext で構築した評価コンテキスト
  * @returns 改善された割り当て配列、または null（改善なし）
  */
 export function tryPhase3FixExpanded(
   courtAssignments: [number, number, number, number][],
-  pairHistory: CountMatrix,
-  playingPlayers: number[],
+  ctx: RoundCostContext,
 ): [number, number, number, number][] | null {
-  const intraFix = tryPhase3Fix(courtAssignments, pairHistory, playingPlayers);
-  if (intraFix !== null) return intraFix;
+  let current = tryPhase3Fix(courtAssignments, ctx) ?? courtAssignments;
+  let improved = current !== courtAssignments;
 
-  const targetIndices = findPhase3TargetCourts(courtAssignments, pairHistory, playingPlayers);
-  if (targetIndices.length < 2) return null;
+  for (let iter = 0; iter < MAX_PHASE3_SWAP_ITERATIONS; iter++) {
+    const targetIndices = findPhase3TargetCourts(current, ctx);
+    if (targetIndices.length < 2) break;
 
-  const originalViolations = countUnnecessaryRepeatPairs(courtAssignments, pairHistory, playingPlayers);
-  let bestViolations = originalViolations;
-  let bestTiebreak = Infinity;
-  let bestResult: [number, number, number, number][] | null = null;
+    let bestGain = 0;
+    let bestMove: { i: number; j: number; a: [number, number, number, number]; b: [number, number, number, number] } | null = null;
 
-  for (let i = 0; i < targetIndices.length - 1; i++) {
-    for (let j = i + 1; j < targetIndices.length; j++) {
-      const courtI = targetIndices[i];
-      const courtJ = targetIndices[j];
-      const players8 = [...courtAssignments[courtI], ...courtAssignments[courtJ]];
+    for (let x = 0; x < targetIndices.length - 1; x++) {
+      for (let y = x + 1; y < targetIndices.length; y++) {
+        const courtI = targetIndices[x];
+        const courtJ = targetIndices[y];
+        const before = courtCost(current[courtI], ctx) + courtCost(current[courtJ], ctx);
+        const players8 = [...current[courtI], ...current[courtJ]];
 
-      for (const [groupA, groupB] of generateSplits4From8(players8)) {
-        for (const pA of generatePairings4(groupA)) {
-          for (const pB of generatePairings4(groupB)) {
-            const candidate = [...courtAssignments] as [number, number, number, number][];
-            candidate[courtI] = pA;
-            candidate[courtJ] = pB;
-
-            const violations = countUnnecessaryRepeatPairs(candidate, pairHistory, playingPlayers);
-            const tiebreak =
-              pairHistory[pA[0] - 1][pA[1] - 1] + pairHistory[pA[2] - 1][pA[3] - 1] +
-              pairHistory[pB[0] - 1][pB[1] - 1] + pairHistory[pB[2] - 1][pB[3] - 1];
-
-            if (violations < bestViolations ||
-                (violations === bestViolations && tiebreak < bestTiebreak)) {
-              bestViolations = violations;
-              bestTiebreak = tiebreak;
-              bestResult = [...candidate] as [number, number, number, number][];
-            }
+        for (const [groupA, groupB] of generateSplits4From8(players8)) {
+          const a = bestPairing(groupA, ctx);
+          const b = bestPairing(groupB, ctx);
+          const gain = before - (a.cost + b.cost);
+          if (gain > bestGain) {
+            bestGain = gain;
+            bestMove = { i: courtI, j: courtJ, a: a.court, b: b.court };
           }
         }
       }
     }
+
+    if (bestMove === null) break;
+    current = [...current];
+    current[bestMove.i] = bestMove.a;
+    current[bestMove.j] = bestMove.b;
+    improved = true;
   }
 
-  return bestResult;
+  return improved ? current : null;
 }
 
 /**
- * Phase 3 拡張版②: ①②で改善できない場合、Phase3対象コートのペアに非対象コートを
+ * Phase 3 拡張版②: 拡張版で改善できない場合、Phase3対象コートのペアに非対象コートを
  * 1つ加えた3コート間でプレイヤー交換を試みる
  *
  * 手順:
- * 1. Phase3対象コートのペア × 非対象コート（①②未使用）を順に試す
- * 2. C(11,3) × C(7,3) × 3^3 = 5,775 × 27 = 155,925 通り/トリプルを探索
+ * 1. Phase3対象コートのペア × 非対象コートを順に試す
+ * 2. C(11,3) × C(7,3) = 5,775 通りの分割 × 各グループの最適ペアリングを探索
  *
  * @param courtAssignments - 各コートの [p1, p2, p3, p4] 配列
- * @param pairHistory - ペア履歴行列
- * @param playingPlayers - 今ラウンドでプレイするプレイヤー
+ * @param ctx - createRoundCostContext で構築した評価コンテキスト
  * @returns 改善された割り当て配列、または null（改善なし）
  */
 export function tryPhase3FixWithExtraCourt(
   courtAssignments: [number, number, number, number][],
-  pairHistory: CountMatrix,
-  playingPlayers: number[],
+  ctx: RoundCostContext,
 ): [number, number, number, number][] | null {
-  const targetIndices = findPhase3TargetCourts(courtAssignments, pairHistory, playingPlayers);
+  const targetIndices = findPhase3TargetCourts(courtAssignments, ctx);
   if (targetIndices.length < 2) return null;
   const targetSet = new Set(targetIndices);
   const nonTargetIndices = courtAssignments.map((_, k) => k).filter(k => !targetSet.has(k));
   if (nonTargetIndices.length === 0) return null;
 
-  const originalViolations = countUnnecessaryRepeatPairs(courtAssignments, pairHistory, playingPlayers);
-  let bestViolations = originalViolations;
-  let bestTiebreak = Infinity;
+  let bestGain = 0;
   let bestResult: [number, number, number, number][] | null = null;
 
-  for (let i = 0; i < targetIndices.length - 1; i++) {
-    for (let j = i + 1; j < targetIndices.length; j++) {
-      const courtI = targetIndices[i];
-      const courtJ = targetIndices[j];
+  for (let x = 0; x < targetIndices.length - 1; x++) {
+    for (let y = x + 1; y < targetIndices.length; y++) {
+      const courtI = targetIndices[x];
+      const courtJ = targetIndices[y];
       for (const courtK of nonTargetIndices) {
+        const before =
+          courtCost(courtAssignments[courtI], ctx) +
+          courtCost(courtAssignments[courtJ], ctx) +
+          courtCost(courtAssignments[courtK], ctx);
         const players12 = [...courtAssignments[courtI], ...courtAssignments[courtJ], ...courtAssignments[courtK]];
         for (const [groupA, groupB, groupC] of generateSplits4From12(players12)) {
-          for (const pA of generatePairings4(groupA)) {
-            for (const pB of generatePairings4(groupB)) {
-              for (const pC of generatePairings4(groupC)) {
-                const candidate = [...courtAssignments] as [number, number, number, number][];
-                candidate[courtI] = pA;
-                candidate[courtJ] = pB;
-                candidate[courtK] = pC;
-                const violations = countUnnecessaryRepeatPairs(candidate, pairHistory, playingPlayers);
-                const tiebreak =
-                  pairHistory[pA[0] - 1][pA[1] - 1] + pairHistory[pA[2] - 1][pA[3] - 1] +
-                  pairHistory[pB[0] - 1][pB[1] - 1] + pairHistory[pB[2] - 1][pB[3] - 1] +
-                  pairHistory[pC[0] - 1][pC[1] - 1] + pairHistory[pC[2] - 1][pC[3] - 1];
-                if (violations < bestViolations ||
-                    (violations === bestViolations && tiebreak < bestTiebreak)) {
-                  bestViolations = violations;
-                  bestTiebreak = tiebreak;
-                  bestResult = [...candidate] as [number, number, number, number][];
-                }
-              }
-            }
+          const a = bestPairing(groupA, ctx);
+          const b = bestPairing(groupB, ctx);
+          const c = bestPairing(groupC, ctx);
+          const gain = before - (a.cost + b.cost + c.cost);
+          if (gain > bestGain) {
+            bestGain = gain;
+            const candidate = [...courtAssignments] as [number, number, number, number][];
+            candidate[courtI] = a.court;
+            candidate[courtJ] = b.court;
+            candidate[courtK] = c.court;
+            bestResult = candidate;
           }
         }
       }
@@ -955,4 +1025,20 @@ export function tryPhase3FixWithExtraCourt(
   }
 
   return bestResult;
+}
+
+/**
+ * Phase 3 全体: 拡張版 → 3コート版の順に適用し、最終的な割り当てを返す
+ *
+ * 3コート版は計算コストが高いため、拡張版の結果になお対象コートが残る場合のみ実行する。
+ */
+export function applyPhase3(
+  courtAssignments: [number, number, number, number][],
+  ctx: RoundCostContext,
+): [number, number, number, number][] {
+  const expanded = tryPhase3FixExpanded(courtAssignments, ctx) ?? courtAssignments;
+  const extra = tryPhase3FixWithExtraCourt(expanded, ctx);
+  if (extra === null) return expanded;
+  // 3コート版で改善した場合、さらに拡張版で仕上げる
+  return tryPhase3FixExpanded(extra, ctx) ?? extra;
 }

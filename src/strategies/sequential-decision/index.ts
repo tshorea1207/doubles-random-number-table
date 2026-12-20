@@ -32,8 +32,10 @@ import {
   assignCourtWithScoring,
   assignCourtWithScoringFixedPairs,
   buildNormalizedMatches,
-  tryPhase3FixExpanded,
-  tryPhase3FixWithExtraCourt,
+  applyPhase3,
+  createRoundCostContext,
+  roundViolations,
+  type RoundCostContext,
 } from "./sequentialUtils";
 
 const MAX_RETRY_HARD = 10000; // Phase1   ハードペア制約
@@ -42,6 +44,7 @@ const MAX_RETRY_SOFT = 100; // Phase2   ソフト制約
 const PAIR_MAX_PENALTY = 100; // 最大ペア制約
 const OPPO_MAX_PENALTY = 100; // 最大対戦制約
 const CONSECUTIVE_OPPONENT_PENALTY = 100; // 連続対戦ペナルティ
+const VIOLATION_PENALTY = 10; // 不要な重複（ペア=3, 対戦=1 の重み付き件数）1単位あたりのペナルティ
 
 export class SequentialDecisionStrategy implements ScheduleStrategy {
   readonly meta: StrategyMeta = {
@@ -330,6 +333,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
     const sortedResting = restingPlayers.slice().sort((a, b) => a - b);
 
     const hasFixedPairs = fixedPairs.length > 0;
+    const costCtx = createRoundCostContext(pairHistory, opponentHistory, playingPlayers);
 
     // === Phase 1: ハード制約 + バックトラック ===
     for (let retry = 0; retry < MAX_RETRY_HARD; retry++) {
@@ -382,17 +386,14 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
       }
 
       if (phase15Assignments !== null) {
-        // === Phase 3: ペア重複修正 ===
-        const fixed = tryPhase3FixExpanded(phase15Assignments, pairHistory, playingPlayers)
-                   ?? tryPhase3FixWithExtraCourt(phase15Assignments, pairHistory, playingPlayers);
-        const finalAssignments = fixed ?? phase15Assignments;
+        // === Phase 3: ペア・対戦の重複修正 ===
+        const finalAssignments = applyPhase3(phase15Assignments, costCtx);
         const matches: Match[] = buildNormalizedMatches(finalAssignments);
         return { roundNumber, matches, restingPlayers: sortedResting };
       }
     }
 
     // === Phase 2: スコアリングベースのフォールバック（常に成功） ===
-    let bestMatches: Match[] | null = null;
     let bestScore = Infinity;
     let bestCourtAssignments: [number, number, number, number][] | null = null;
 
@@ -402,30 +403,21 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
 
       for (let k = 0; k < courtsCount; k++) {
         const result = hasFixedPairs
-          ? assignCourtWithScoringFixedPairs(available, pairHistory, opponentHistory, fixedPairs, previousOpponents)
-          : assignCourtWithScoring(available, pairHistory, opponentHistory, previousOpponents);
+          ? assignCourtWithScoringFixedPairs(available, pairHistory, opponentHistory, fixedPairs, previousOpponents, costCtx)
+          : assignCourtWithScoring(available, pairHistory, opponentHistory, previousOpponents, costCtx);
         courtAssignments.push(result);
       }
 
-      const matches: Match[] = buildNormalizedMatches(courtAssignments);
-      const score = this.quickEvaluate(courtAssignments, pairHistory, opponentHistory, previousOpponents);
+      const score = this.quickEvaluate(courtAssignments, pairHistory, opponentHistory, previousOpponents, costCtx);
       if (score < bestScore) {
         bestScore = score;
-        bestMatches = matches;
         bestCourtAssignments = courtAssignments;
       }
     }
 
-    // === Phase 3: ペア重複修正 ===
-    if (bestCourtAssignments !== null) {
-      const fixed = tryPhase3FixExpanded(bestCourtAssignments, pairHistory, playingPlayers)
-                 ?? tryPhase3FixWithExtraCourt(bestCourtAssignments, pairHistory, playingPlayers);
-      if (fixed !== null) {
-        bestMatches = buildNormalizedMatches(fixed);
-      }
-    }
-
-    return { roundNumber, matches: bestMatches!, restingPlayers: sortedResting };
+    // === Phase 3: ペア・対戦の重複修正 ===
+    const finalAssignments = applyPhase3(bestCourtAssignments!, costCtx);
+    return { roundNumber, matches: buildNormalizedMatches(finalAssignments), restingPlayers: sortedResting };
   }
 
   /**
@@ -434,13 +426,14 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
    * 候補の割り当てに対して、既存の履歴カウントの合計を返す。
    * pairMax（ペア回数最大値）→ oppoMax（対戦回数最大値）→ カウント合計
    * の3段階辞書式順序で評価する。
-   * 連続対戦にはペナルティを加算する。
+   * 連続対戦、および不要な重複（未ペア/未対戦の相手が残るのに再ペア/再対戦）にはペナルティを加算する。
    */
   private quickEvaluate(
     courtAssignments: [number, number, number, number][],
     pairHistory: CountMatrix,
     opponentHistory: CountMatrix,
     previousOpponents: Map<number, Set<number>>,
+    costCtx: RoundCostContext,
   ): number {
     let score = 0;
     let pairMax = 0;
@@ -474,6 +467,7 @@ export class SequentialDecisionStrategy implements ScheduleStrategy {
       if (previousOpponents.get(p2)?.has(p3)) score += CONSECUTIVE_OPPONENT_PENALTY;
       if (previousOpponents.get(p2)?.has(p4)) score += CONSECUTIVE_OPPONENT_PENALTY;
     }
+    score += roundViolations(courtAssignments, costCtx) * VIOLATION_PENALTY;
     return pairMax * PAIR_MAX_PENALTY + oppoMax * OPPO_MAX_PENALTY + score;
   }
 }
