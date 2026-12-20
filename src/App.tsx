@@ -198,6 +198,7 @@ function App() {
               speechRate={speechRate}
               onEditRound={!isGenerating && schedule && lastParams ? handleEditRound : undefined}
               onRestPlayers={!isGenerating && schedule && lastParams ? handleRestPlayers : undefined}
+              isGenerating={isGenerating}
             />
             {schedule && (
               <Box sx={{ visibility: isGenerating ? "hidden" : "visible" }}>

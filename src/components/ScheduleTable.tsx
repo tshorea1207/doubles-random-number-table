@@ -46,6 +46,7 @@ interface ScheduleTableProps {
   speechRate: number;
   onEditRound?: (roundIndex: number, editedRound: Round) => void;
   onRestPlayers?: (roundIndex: number, playerNums: number[]) => void | Promise<void>;
+  isGenerating?: boolean;
 }
 
 /** 色付きバッジでマッチを表示（デスクトップ用） */
@@ -105,6 +106,7 @@ export function ScheduleTable({
   speechRate,
   onEditRound,
   onRestPlayers,
+  isGenerating = false,
 }: ScheduleTableProps) {
   const [selectedRound, setSelectedRound] = useState<Round | null>(null);
   const [expanded, setExpanded] = useState(true);
@@ -294,7 +296,7 @@ export function ScheduleTable({
     : null;
 
   const handleNext = () => {
-    if (!nextRound) return;
+    if (!nextRound || isGenerating) return;
     stop();
     handleRoundClick(nextRound);
   };
@@ -857,17 +859,18 @@ export function ScheduleTable({
               <Button
                 variant="contained"
                 color="primary"
-                endIcon={<ArrowForwardIcon />}
+                endIcon={isGenerating ? <CircularProgress size={32} color="inherit" /> : <ArrowForwardIcon />}
                 onClick={handleNext}
-                disabled={!nextRound || !!editedRound}
+                disabled={!nextRound || !!editedRound || isGenerating}
                 sx={{
                   fontSize: "1.75rem",
                   px: 4,
                   py: 1.5,
-                  "& .MuiButton-endIcon > *:nth-of-type(1)": { fontSize: "2.5rem" },
+                  minWidth: 220,
+                  "& .MuiButton-endIcon > svg:nth-of-type(1)": { fontSize: "2.5rem" },
                 }}
               >
-                NEXT
+                {isGenerating ? "生成中..." : "NEXT"}
               </Button>
             </DialogActions>
           </>
